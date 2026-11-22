@@ -93,11 +93,12 @@
                     will be integrated here.
                 </p>
 
-                <form method="POST" action="/agent">
+                <form method="POST" action="/agent" class="agent-form">
+                  <div class="agent-field">
                     <label for="requirement_section">
-                        Requirement / Subject
+                      Requirement / Subject
                     </label>
-                    <select id="requirement_section" name="requirement_section">
+                    <select id="requirement_section" name="requirement_section" required>
                         <option value="">
                             Select...
                         </option>
@@ -118,40 +119,68 @@
                             {% endfor %}
                         </optgroup>
                     </select>
-                    <label for="avoid_day">
-                        Avoid Day
+                  </div>
+                  <div class="agent-field">
+                    <label for="minimum_credits">
+                      Minimum Credits
                     </label>
+                    <input type="number" id="minimum_credits" name="minimum_credits" min="0" max="6" step="1" value="0">
+                  </div>
+                  <div class="agent-time-row">
+                    <div class="agent-field">
+                      <label for="earliest_start">
+                        Earliest Start
+                      </label>
+                      <input type="time" id="earliest_start" name="earliest_start">
+                    </div>
+                    <div class="agent-field">
+                      <label for="latest_end">
+                        Latest End
+                      </label>
+                      <input type="time" id="latest_end" name="latest_end">
+                    </div>
+                  </div>
+                  <fieldset class="avoid-days">
+                    <legend>
+                      Days to Avoid
+                    </legend>
+                    <div class="day-options">
+                      <label>
+                        <input type="checkbox" name="avoid_days" value="Monday">
+                        Monday
+                      </label>
+                      <label>
+                        <input type="checkbox" name="avoid_days" value="Tuesday">
+                        Tuesday
+                      </label>
+                      <label>
+                        <input type="checkbox" name="avoid_days" value="Wednesday">
+                        Wednesday
+                      </label>
 
-                    <select id="avoid_day" name="avoid_day">
-                        <option value="">
-                            No restriction
-                        </option>
-                        <option value="Monday">
-                            Monday
-                        </option>
-                        <option value="Tuesday">
-                            Tuesday
-                        </option>
-                        <option value="Wednesday">
-                            Wednesday
-                        </option>
-                        <option value="Thursday">
-                            Thursday
-                        </option>
-                        <option value="Friday">
-                            Friday
-                        </option>
-                        <option value="Saturday">
-                            Saturday
-                        </option>
-                        <option value="Sunday">
-                            Sunday
-                        </option>
-                    </select>
+                      <label>
+                        <input type="checkbox" name="avoid_days" value="Thursday">
+                        Thursday
+                      </label>
 
-                    <button type="submit" class="agent-button">
-                        Suggest Course
-                    </button>
+                      <label>
+                        <input type="checkbox" name="avoid_days" value="Friday">
+                        Friday
+                      </label>
+
+                      <label>
+                        <input type="checkbox" name="avoid_days" value="Saturday">
+                        Saturday
+                      </label>
+                      <label>
+                        <input type="checkbox" name="avoid_days" value="Sunday">
+                        Sunday
+                      </label>
+                    </div>
+                  </fieldset>
+                  <button type="submit" class="agent-button">
+                      Suggest Course
+                  </button>
                 </form>
                 {% if response %}
                     <div class="agent-response">
