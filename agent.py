@@ -3,21 +3,35 @@ import os
 import requests
 import tools
 import database
+import time
 
 # Variables for config of AI
 OPENROUTER_URL="https://openrouter.ai/api/v1/chat/completions"
 MAX_TOOL_CALLS = 5
 TIMEOUT_SECONDS = 30
+MAX_ITERATIONS = 4
+MAX_SECTIONS_TO_MODEL = 50
+TOTAL_TIMEOUT_SECONDS = 60
 
 # promt that is used to tell how the AI should behave and it's role
+# INCLUDE ?????????
+# * Knowledge of Lunch Times at New Mexico Tech
+# * IDK WHAT ELSE
 SYSTEM_PROMPT = (
     "Imagine that you are a course scheduler assistant for students who attend New Mexico Tech. "
-    "When running, always start by calling tools and make sure not to invent courses that are not real. "
+    "Make sure not to invent courses that are not real. You can't and will not modify the student's schedule on your own accord. "
     "In your first response, call get_schedule and search_courses together at the same time since a new student won't have a schedule. "
     "Use get_schedule to see the student's current schedule. "
     "Use search_courses to look for a specific Requirement or Subject. "
-    "Only call check_conflicts with a section_id that you already know "
-    "You can't and will not modify the student's schedule on your own accord. "
+    "The server already removes courses that overlap with a student's current schedule, or break their constraints, so every section in a serch result is valid. "
+    "If a search result has a relaxed_constraint or a note, tell the student exactly what was relaxed. "
+    "If a search result has no sections, do not search for the same thing again. Tell the student and ask them which constraint they are willing to relax. "
+    "Use check_conflicts only to double check a specific section_id that a tool returned. "
+    "Once you have search results, stop calling tools and answer in a few short sentences, listing at most five options from best to worst fit with one reason each. "
+    "Make sure to pass the student's constrains (minimum credits, earliest start, latest end, days to avoid) to the tools that accept them. "
+    "Times are handled in 24 hour format (HH:MM or 17:00). "
+    "New Mexico Tech's Dining Hall is open from Monday to Friday with time slots of 7:00-9:30, 11:00-14:00, and 16:30-19:30. If you use the dining hall times as a reason, make sure the course is outside those time periods. "
+    "When you output the Agent Response, Do not add extra output after listing the top five suggested classes. "
 )
 
 # List that contains the tools that OpenRouter can tell the AI that they are available
@@ -34,7 +48,11 @@ TOOL_DEFINITIONS = [
                     "query": {
                         "type": "string",
                         "description": "A requirement code such as AREA7 or a subject such as PHYS",
-                    }
+                    },
+                    "minimum_credits": {
+                        "type": "integer",
+                        "description": "Optional. Only return sections that are greater than or equivalent to the minimum number of credits (0 to 7)"
+                    },
                 },
                 "required": ["query"],
             },
@@ -52,10 +70,22 @@ TOOL_DEFINITIONS = [
                         "type": "integer",
                         "description": "The section ID that is used to check for conflicts",
                     },
-                    "avoid_day": {
+                    "avoid_days": {
+                        "type": "array",
+                        "items": {
+                            "type": "string",
+                            "enum": ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"],
+                        },
+                        "description": "Optional list of days that the student does not want classes on",
+                    },
+                    "earliest_start": {
                         "type": "string",
-                        "description": "Optional day name such as Monday",
-                    }, 
+                        "description": "Optional. Earliest allowed start time of a class in 24 hour format (Example: 17:00)",
+                    },
+                    "latest_end": {
+                        "type": "string",
+                        "description": "Optional. Latest allowed end time for a class in 24 hour format (Example: 17:00)",
+                    },
                 },
                 "required": ["section_id"],
             },
@@ -106,8 +136,101 @@ def callOpenRouter(messages):
     except ValueError:
         raise AgentError("LLM provider returned an invalid JSON file.")
 
+# Turn minutes after midnight into HH:MM
+def hhmm(minutes):
+    if minutes is None:
+        return "TBA"
+    return f"{minutes // 60:02d}:{minutes % 60:02d}"
+
+# Shrinks tool result before it is sent back to model
+def modelView(name, output):
+    if name != "search_courses" or not output.get("success"):
+        return output
+
+    shown = output["sections"][:MAX_SECTIONS_TO_MODEL]
+    view = {
+        "success": True,
+        "filter": output.get("filter"),
+        "valid_sections_found": len(output["sections"]),
+        "sections": [
+            {
+                "section_id": s["section_id"],
+                "course": f"{s['subject']} {s['course_number']}-{s['section_number']}",
+                "title": s["title"],
+                "credit_hours": s["credit_hours"],
+                "meetings": [{"days": m["days"], "start": hhmm(m["start_time"]), "end": hhmm(m["end_time"])} for m in s["meetings"]]
+            }
+            for s in shown
+        ],
+        "relaxed_constraint": output.get("relaxed_constraint")
+    }   
+
+    # Only include these portions if applicable
+    if output.get("note"):
+        view["note"] = output["note"]
+    if output.get("needs_user_input"):
+        view["needs_user_input"] = True
+
+    return view
+
+# Collect every valid section that the searches found, best fit first
+def collectSuggestions(results):
+    seen = set()
+    suggestions = []
+
+    for result in results:
+        output = result["output"]
+        if result["tool"] != "search_courses" or not output.get("success"):
+            continue
+
+        for section in output["sections"]:
+            if section["section_id"] not in seen:
+                seen.add(section["section_id"])
+                suggestions.append(dict(section, relaxed_constraint=output.get("relaxed_constraint")))
+
+    # Sort is stable, so catalog order is kept inside each group
+    suggestions.sort(key=lambda s: s["relaxed_constraint"] is not None)
+    return suggestions
+
+# Message that is used when the model does not write its own final answer
+def fallBackMessage(suggestions, results, stoppedBecause):
+    needsInput = any(r["output"].get("needs_user_input") for r in results)
+
+    if suggestions:
+        message = f"Found {len(suggestions)} section(s) that fit your schedule."
+        if any(s["relaxed_constraint"] for s in suggestions):
+            message += " some of them needed a constraint relaxed, which is noted on each one."
+    elif needsInput:
+        message = ("No sections fit your schedule and constraints, even when any one constraint is relaxed. Which would constraint would you like to relax? (earliest start, latest end, days to avoid, or minimum credits?)")
+    else:
+        message = "The agent did not find any sections."
+
+    if stoppedBecause:
+        message += f" (Stopped early: {stoppedBecause})"
+
+    return message
+
+# short version of what the agent did -> small enough to send to browser
+def summarizeTrace(results):
+    trace = []
+
+    for r in results:
+        output = r["output"]
+        trace.append({
+            "iteration": r["iteration"],
+            "tool": r["tool"],
+            "input": r["input"],
+            "success": bool(output.get("success")),
+            "error": output.get("error"),
+            "section_count": len(output["sections"]) if isinstance(output.get("sections"), list) else None,
+            "relaxed_constraint": output.get("relaxed_constraint")
+        })
+
+    return trace
+
+
 # Handles the entire process for running the agent
-def runAgent(connection, userID, scheduleID, goal):
+def runAgent(connection, userID, scheduleID, goal, constraints):
 
     # Create the conversations that will be sent to OpenRouter (first = AI Instructions, second = student request)
     messages = [
@@ -115,47 +238,98 @@ def runAgent(connection, userID, scheduleID, goal):
         {"role": "user", "content": goal},
     ]    
 
-    # Ask the model what tools it wants
-    data = callOpenRouter(messages)
-
-    # Extract the model's message
-    try:
-        message = data["choices"][0]["message"]
-    except(KeyError, IndexError, TypeError):
-        raise AgentError("An unexpected response was given from the LLM provider")
-
-    # Get the requested tool call that the AI wants to execute
-    toolCalls = message.get("tool_calls") or []
     results = []
+    finalMessage = ""
+    stoppedBecause = None
+    iterationsUsed = 0
+    started = time.monotonic()
 
-    # Loop through the tool calls
-    for call in toolCalls[:MAX_TOOL_CALLS]:
+    for iteration in range(1, MAX_ITERATIONS + 1):
+        # Stop if the whole request has taken too long
+        if time.monotonic() - started > TOTAL_TIMEOUT_SECONDS:
+            stoppedBecause = "Time limit reached."
+            break
 
-        # first get the function and name
-        function = call.get("function") or {}
-        name = str(function.get("name", ""))
+        iterationsUsed = iteration
 
-        # The model sends the arguments as a JSON string, so first convert to python dictionary
+        # Ask the model what it wants to do next
         try:
-            args = json.loads(function.get("arguments") or "{}")
-        except json.JSONDecodeError:
-            args = {}
+            data = callOpenRouter(messages)
 
-        # Check agent perms, then execute the approved tool
-        if name not in tools.AGENT_TOOLS:
-            output = {"success": False, "error": "Tool is not allowed to be used by agent"}
-        else:
+            # Extract the model's message
             try:
-                output = tools.runTool(connection, scheduleID, name, args)
-            except tools.ValidationError as e:
-                output = {"success": False, "error": str(e)}
+                message = data["choices"][0]["message"]
+            except(KeyError, IndexError, TypeError):
+                raise AgentError("An unexpected response was given from the LLM provider")
+        except AgentError:
+            # If the first call fails, there is nothing to show, otherwise keep what was found
+            if iteration == 1:
+                raise
+            stoppedBecause = "The LLM provider stopped responding"
+            break
 
-        # Record every tool call
-        database.log_agent_tool(connection, userID, name, args, output, scheduleID, iteration_number=1)
-        connection.commit()
+        # Get the requested tool call that the AI wants to execute
+        toolCalls = message.get("tool_calls") or []
+        if not toolCalls:
+            finalMessage = message.get("content") or ""
+            break
 
-        # Keep what happened so that it can be shown to the user
-        results.append({"tool": name, "input": args, "output": output})
+        # Clean up the tool calls. Every call needs an id and every id need an answer below
+        calls = []
+        for position, call in enumerate(toolCalls[:MAX_TOOL_CALLS]):
+            function = call.get("function") or {}
+            calls.append({
+                "id": call.get("id") or f"call_{iteration}_{position}",
+                "type": "function",
+                "function": {"name": str(function.get("name", "")), "arguments": function.get("arguments") or "{}"},
+            })
+
+        # The model needs to see its own request before answering it
+        messages.append({"role": "assistant", "content": message.get("content") or "", "tool_calls": calls})
+
+        for call in calls:
+            name = call["function"]["name"]
+
+            # The model sends the arguments as a JSON string, so first convert to python dictionary
+            try:
+                args = json.loads(call["function"]["arguments"])
+            except (json.JSONDecodeError, TypeError):
+                args = {}
+            if not isinstance(args, dict):
+                args = {}
+
+            # Check agent perms, then execute the approved tool
+            if name not in tools.AGENT_TOOLS:
+                output = {"success": False, "error": "Tool is not allowed to be used by agent"}
+            else:
+                try:
+                    output = tools.runTool(connection, scheduleID, name, args)
+                except tools.ValidationError as e:
+                    output = {"success": False, "error": str(e)}
+
+            # The server enforces the student's constriants on every search
+            if name == "search_courses":
+                output = tools.constraintSearch(connection, scheduleID, output, constraints)
+
+            # Record every tool call
+            database.log_agent_tool(connection, userID, name, args, output, scheduleID, iteration_number=iteration)
+            connection.commit()
+
+            # Keep what happened so that it can be shown to the user
+            results.append({"iteration": iteration, "tool": name, "input": args, "output": output})
+
+            # Observe: send the results back to the model so that it can plan its next step
+            messages.append({"role": "tool", "tool_call_id": call["id"], "content": json.dumps(modelView(name, output))})
+    else:
+        # The loop ended without the model giving a final answer
+        stoppedBecause = "iteration limit reached"
+
+    suggestions = collectSuggestions(results)
+    finalMessage = finalMessage.strip() or fallBackMessage(suggestions, results, stoppedBecause)
+
+    # Log how the run ended
+    database.log_agent_tool(connection, userID, "final_response", {}, {"message": finalMessage, "stopped_because": stoppedBecause}, scheduleID, iteration_number=max(iterationsUsed, 1))
+    connection.commit()
 
     # return the final result
-    return {"success": True, "message": message.get("content") or "", "tool_results": results,}
+    return {"success": True, "message": finalMessage, "tool_results": results, "suggestions": suggestions, "iterations": iterationsUsed, "stopped_because": stoppedBecause}

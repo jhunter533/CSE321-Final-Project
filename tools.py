@@ -1,10 +1,11 @@
 import database
 import services
+import re
 
 VALID_DAYS = {"Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"}
 
 AGENT_TOOLS = {"search_courses", "check_conflicts", "get_schedule"}
-ALL_TOOLS = AGENT_TOOLS | {"add_to_schedule"}
+ALL_TOOLS = AGENT_TOOLS | {"add_to_schedule", "remove_from_schedule"}
 
 # Custom exception for errors that are related to validation
 class ValidationError(ValueError):
@@ -45,16 +46,80 @@ def cleanSectionID(value):
 
 # Validate optional day restrictions
 def cleanAvoidDay(value):
+    # If no restrictions, function returns an empty list
+    if value is None or value == "":
+        return []
 
-    # If no restrictions, function returns an empty string
-    if value in (None, ""):
-        return ""
+    # A single day name is treated as a list with one day
+    if isinstance(value, str):
+        value = [value]
 
-    # Check if value is a string and it is an actual valid day
-    if not isinstance(value, str) or value.strip().capitalize() not in VALID_DAYS:
-        raise ValidationError("Avoid Days must be a valid day (Ex: Monday)")
+    if not isinstance(value, (list, tuple)):
+        raise ValidationError("Avoid Days must be a list of days (Ex: Monday)")
 
-    return value.strip().capitalize()
+    chosenDays = []
+    for item in value:
+        # First check that every day is actually valid
+        if not isinstance(item, str) or item.strip().capitalize() not in VALID_DAYS:
+            raise ValidationError("Avoid days must be valid days (Ex: Monday)")
+
+        day = item.strip().capitalize()
+        if day not in chosenDays:
+            chosenDays.append(day)
+
+    return chosenDays
+
+def cleanMinimumCredits(value):
+    if value is None or value == "":
+        return 0
+
+    # Check if the value is a real number, if so, convert it to int
+    if isinstance(value, str) and re.fullmatch(r"[0-9]{1,2}", value.strip()):
+        value = int(value.strip())
+
+    # Check that value converted properly and if its a VALID credit minimum (Tech has 0-6 credit classes, 7 for thesis?)
+    if not isinstance(value, int) or not 0 <= value <= 7:
+        raise ValidationError("Minimum credits must be a whole number from 0 to 7.")
+
+    return value
+
+def cleanTimeConstraints(value, label):
+    if value is None or value == "":
+        return None
+
+    if isinstance(value, int):
+        minutes = value
+    elif isinstance(value, str):
+        match = re.fullmatch(r"([0-9]{1,2}):([0-9]{2})(?::[0-9]{2})?", value.strip())
+        if match is None:
+            raise ValidationError(f"{label} must be a time (Ex: 09:30).")
+        minutes = int(match.group(1)) * 60 + int(match.group(2))
+    else:
+        raise ValidationError(f"{label} must be a time (Ex: 09:30).")
+
+    if not 0 <= minutes <= 1439:
+        raise ValidationError(f"{label} must be a time between 00:00 and 23:59.")
+
+    return minutes
+
+# Validates all constrains at once and retuns them as one dictionary
+def cleanConstraints(minimumCredits, earliestStart, latestEnd, avoidDays):
+    constraints = {
+        "minimum_credits": cleanMinimumCredits(minimumCredits),
+        "earliest_start": cleanTimeConstraints(earliestStart, "Earliest start time"),
+        "latest_end": cleanTimeConstraints(latestEnd, "Latest end time"),
+        "avoid_days": cleanAvoidDay(avoidDays)
+    }
+
+    # Compare with "is not none" because 00:00 is minute 0
+    start = constraints["earliest_start"]
+    end = constraints["latest_end"]
+
+    if start is not None and end is not None and start > end:
+        raise ValidationError("Earliest start time cannot be later than the latest end time.")
+
+    # If everything was checked and went through successfully, return the constraints
+    return constraints
 
 # Central dispather that takes a request, figure out what tool is used, valid input, then make the calls
 def runTool(connection, scheduleID, name, args):
@@ -66,10 +131,14 @@ def runTool(connection, scheduleID, name, args):
         raise ValidationError("Arguments must be a JSON object")
 
     # If statements for checking what tool to use
+    if name == "remove_from_schedule":
+        return services.remove_from_schedule(connection, scheduleID, cleanSectionID(args.get("section_id")))
     if name == "search_courses":
-        return services.search_courses(connection, cleanQuery(connection, args.get("query")))
+       query = cleanQuery(connection, args.get("query"))
+       credits = cleanMinimumCredits(args.get("minimum_credits"))
+       return services.search_courses(connection, query, minimum_credits=credits)
     if name == "check_conflicts":
-        return services.check_conflicts(connection, scheduleID, cleanSectionID(args.get("section_id")), cleanAvoidDay(args.get("avoid_day")))
+        return services.check_conflicts(connection, scheduleID, cleanSectionID(args.get("section_id")), cleanAvoidDay(args.get("avoid_days") or args.get("avoid_day")), cleanTimeConstraints(args.get("earliest_start"), "Earliest start"), cleanTimeConstraints(args.get("latest_end"), "Latest end"))
     if name == "add_to_schedule":
         sectionID = cleanSectionID(args.get("section_id"))
 
@@ -97,40 +166,72 @@ def runTool(connection, scheduleID, name, args):
     # Return the schedule
     return {"success": True, "schedule_id": scheduleID, "sections": sections}
 
-# Applies additional scheduling restrictions to the results returned by the AI agent
-def applyConstraints(connection, scheduleID, results, avoidDay):
+# Constraints that can be relaxed when nothing fits, from least to most important
+RELAX_ORDER = ["earliest_start", "latest_end", "avoid_days", "minimum_credits"]
 
-    # Obtain the sections in the students schedule
-    onSchedule = {s["section_id"] for s in database.get_schedule(connection, scheduleID)}
+# What the constraint becomes if removed
+RELAXED_VALUES = {"earliest_start": None, "latest_end": None, "avoid_days": [], "minimum_credits": 0}
 
-    # Loop through the agent's tool results
-    for result in results:
-        output = result["output"]
+# Names that are used when telling the student which constraint was relaxed
+CONSTRAINT_LABELS = {
+    "earliest_start": "the earliest start time",
+    "latest_end": "the latest end time",
+    "avoid_days": "the days to avoid",
+    "minimum_credits": "the minimum credits"
+}
 
-        # if the tool called wasn't search_courses or the course search failed, then skip it
-        if result["tool"] != "search_courses" or not output.get("success"):
-            continue
+# A constraint counts as active if it actually restricts something
+def isActive(value):
+    return value is not None and value != 0 and value != []
 
-        # Create a new list of acceptable courses
-        kept = []
+# Decide if one section satisfies every constraint and fits within current schedule
+def checkSectionFit(connection, scheduleID, section, constraints):
+    if (section.get("credit_hours") or 0) < constraints["minimum_credits"]:
+        return False
 
-        # Check every suggested section
-        for section in output["sections"]:
+    check = services.check_conflicts(connection, scheduleID, section["section_id"], constraints["avoid_days"], constraints["earliest_start"], constraints["latest_end"])
+    return bool(check.get("success")) and not check.get("conflict")
 
-            # Skip if section is already in schedule
-            if section["section_id"] in onSchedule:
+# Filters one search_courses result so that it only holds valid section
+# If NOTHING fits -> relax one constraint at a time -> Say which one was relaxed (go by RELAX_ORDER)
+def constraintSearch(connection, scheduleID, output, constraints):
+    # If search failed, exit
+    if not output.get("success"):
+        return output
+
+    # sections that are already in the shedule are never suggested again
+    sectionsInSchedule = {s["section_id"] for s in database.get_schedule(connection, scheduleID)}
+    candidates = [s for s in output["sections"] if s["section_id"] not in sectionsInSchedule]
+    OGcount = len(output["sections"])
+
+    # First check with every constraint chosen
+    kept = [s for s in candidates if checkSectionFit(connection, scheduleID, s, constraints)]
+    relaxed = None
+
+    # If NOTHING fits -> start dropping constraints one at a time
+    if not kept and candidates:
+        for name in RELAX_ORDER:
+            if not isActive(constraints[name]):
                 continue
 
-            # If not, check if it conflicts with any times on the student's schedule
-            check = services.check_conflicts(connection, scheduleID, section["section_id"], avoidDay)
+            looserConstraints = dict(constraints)
+            looserConstraints[name] = RELAXED_VALUES[name]
+            kept = [s for s in candidates if checkSectionFit(connection, scheduleID, s, looserConstraints)]
 
-            # If course is not in schedule and no conflicts rise, make it available
-            if check.get("success") and not check.get("conflict"):
-                kept.append(section)
+            if kept:
+                relaxed = name
+                break
 
-        # Record how many sections were removed
-        output["removed"] = len(output["sections"]) - len(kept)
+    output["sections"] = kept
+    output["removed"] = OGcount - len(kept)
+    output["relaxed_constraint"] = relaxed
 
-        # Replace original search results with the available ones
-        output["sections"] = kept
-    
+    # Notes that tell the model what happened so it can send to the student
+    if relaxed:
+        output["note"] = ("No section met every constraint. The following sections meet everything except " + CONSTRAINT_LABELS[relaxed] + ", which was relaxed. Tell the student this. ")
+
+    elif not kept:
+        output["note"] = ("No section fits, even when any single constraint is relaxed. Do not invent courses. Tell the student and ask which constraint they are willing to relax. ")
+        output["needs_user_input"] = True
+
+    return output

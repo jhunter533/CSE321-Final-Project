@@ -35,13 +35,9 @@
             </p>
         </div>
         <div class="schedule-file-actions">
-            <button type="button" class="schedule-file-button" disabled>
-                Import Schedule
-            </button>
-
-            <button type="button" class="schedule-file-button" disabled>
-                Export Schedule
-            </button>
+            <button type="button" id="import-schedule" class="schedule-file-button"> Import Schedule </button>
+            <button type="button" id="export-schedule" class="schedule-file-button"> Export Schedule </button>
+            <input type="file" id="import-file" accept=".json,application/json" hidden>
         </div>
     </header>
     <main class="main-layout">
@@ -70,15 +66,35 @@
             </div>
         </section>
         <section class="panel schedule-panel">
-            <div class="panel-heading">
+            <div class="panel-heading schedule-heading">
                 <h2>
                     Schedule
                 </h2>
+                <span id="schedule-summary" class="schedule-summary"></span>
             </div>
+            <div id="schedule-notice" class="schedule-notice" hidden>
+                <div id="schedule-notice-body" class="schedule-notice-body"></div>
+                <button type="button" id="schedule-notice-close" class="schedule-notice-close" aria-label="Dismiss message">&times;</button>
+            </div>
+            <div id="schedule-legend" class="schedule-legend"></div>
+            <p id="schedule-offgrid" class="schedule-offgrid" hidden></p>
             <div id="schedule-results" class="schedule-results">
-                <p class="empty-message">
-                    Loading schedule...
-                </p>
+                <div class="calendar-header">
+                    <div class="calendar-corner"></div>
+                    <div class="calendar-day-name">Monday</div>
+                    <div class="calendar-day-name">Tuesday</div>
+                    <div class="calendar-day-name">Wednesday</div>
+                    <div class="calendar-day-name">Thursday</div>
+                    <div class="calendar-day-name">Friday</div>
+                </div>
+                <div class="calendar-body">
+                    <div id="calendar-times" class="calendar-times"></div>
+                    <div class="calendar-day" data-day="M"></div>
+                    <div class="calendar-day" data-day="T"></div>
+                    <div class="calendar-day" data-day="W"></div>
+                    <div class="calendar-day" data-day="R"></div>
+                    <div class="calendar-day" data-day="F"></div>
+                </div>
             </div>
         </section>
         <section class="panel agent-panel">
@@ -93,7 +109,7 @@
                     will be integrated here.
                 </p>
 
-                <form method="POST" action="/agent" class="agent-form">
+                <form id="agent-form" class="agent-form">
                   <div class="agent-field">
                     <label for="requirement_section">
                       Requirement / Subject
@@ -182,16 +198,15 @@
                       Suggest Course
                   </button>
                 </form>
-                {% if response %}
-                    <div class="agent-response">
-                        <h3>
-                            Agent Response
-                        </h3>
-                        <p>
-                            {{ response }}
-                        </p>
-                    </div>
-                {% endif %}
+                <p id="agent-status" class="agent-status" role="status"></p>
+                <div id="agent-response" class="agent-response" hidden>
+                    <h3>
+                        Agent Response
+                    </h3>
+                    <p id="agent-message"></p>
+                </div>
+                <div id="agent-suggestions" class="agent-suggestions"></div>
+                <div id="agent-trace"></div>
             </div>
         </section>
     </main>
