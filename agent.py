@@ -4,14 +4,15 @@ import requests
 import tools
 import database
 import time
+import re
 
 # Variables for config of AI
 OPENROUTER_URL="https://openrouter.ai/api/v1/chat/completions"
-MAX_TOOL_CALLS = 5
-TIMEOUT_SECONDS = 30
-MAX_ITERATIONS = 4
+MAX_TOOL_CALLS = 10
+TIMEOUT_SECONDS = 60
+MAX_ITERATIONS = 9
 MAX_SECTIONS_TO_MODEL = 50
-TOTAL_TIMEOUT_SECONDS = 60
+TOTAL_TIMEOUT_SECONDS = 120
 
 # promt that is used to tell how the AI should behave and it's role
 # INCLUDE ?????????
@@ -27,10 +28,9 @@ SYSTEM_PROMPT = (
     "If a search result has a relaxed_constraint or a note, tell the student exactly what was relaxed. "
     "If a search result has no sections, do not search for the same thing again. Tell the student and ask them which constraint they are willing to relax. "
     "Use check_conflicts only to double check a specific section_id that a tool returned. "
-    "Once you have search results, stop calling tools and answer in a few short sentences, listing at most five options from best to worst fit with one reason each. "
+    "Once you have search results, call check_conflicts on the top 5 suggestions. Then, answer in a few short sentences, listing at most five options from best to worst fit with one reason for each. "
     "Make sure to pass the student's constrains (minimum credits, earliest start, latest end, days to avoid) to the tools that accept them. "
     "Times are handled in 24 hour format (HH:MM or 17:00). "
-    "New Mexico Tech's Dining Hall is open from Monday to Friday with time slots of 7:00-9:30, 11:00-14:00, and 16:30-19:30. If you use the dining hall times as a reason, make sure the course is outside those time periods. "
     "When you output the Agent Response, Do not add extra output after listing the top five suggested classes. "
 )
 
@@ -192,6 +192,32 @@ def collectSuggestions(results):
     suggestions.sort(key=lambda s: s["relaxed_constraint"] is not None)
     return suggestions
 
+def splitSuggestions(message, suggestions, limit=5):
+    # Find where the model's answer mentions each section (e.g. "PHYS 1050-02")
+    mentioned = []
+    for section in suggestions:
+        label = (r"(?<![A-Za-z0-9])" + re.escape(str(section["subject"])) + r"\s*" + re.escape(str(section["course_number"])) + r"\s*[-\s]\s*" + re.escape(str(section["section_number"])) + r"(?![A-Za-z0-9])")
+        found = re.search(label, message or "", re.IGNORECASE)
+        if found:
+            mentioned.append((found.start(), section))
+
+    # Keep the order that model listed them in 
+    mentioned.sort(key=lambda pair: pair[0])
+    top = [section for _, section in mentioned[:limit]]
+
+    topIDs = {section["section_id"] for section in top}
+
+    # if the agents names less than 5 sections, but there are other valid sections, fill the top 5 with the remaining
+    for section in suggestions:
+        if len(top) >= limit:
+            break
+        if section["section_id"] not in topIDs:
+            top.append(section)
+            topIDs.add(section["section_id"])
+
+    others = [section for section in suggestions if section["section_id"] not in topIDs]
+    return top, others
+
 # Message that is used when the model does not write its own final answer
 def fallBackMessage(suggestions, results, stoppedBecause):
     needsInput = any(r["output"].get("needs_user_input") for r in results)
@@ -326,10 +352,11 @@ def runAgent(connection, userID, scheduleID, goal, constraints):
 
     suggestions = collectSuggestions(results)
     finalMessage = finalMessage.strip() or fallBackMessage(suggestions, results, stoppedBecause)
+    topSuggestions, otherSuggestions = splitSuggestions(finalMessage, suggestions)
 
     # Log how the run ended
     database.log_agent_tool(connection, userID, "final_response", {}, {"message": finalMessage, "stopped_because": stoppedBecause}, scheduleID, iteration_number=max(iterationsUsed, 1))
     connection.commit()
 
     # return the final result
-    return {"success": True, "message": finalMessage, "tool_results": results, "suggestions": suggestions, "iterations": iterationsUsed, "stopped_because": stoppedBecause}
+    return {"success": True, "message": finalMessage, "tool_results": results, "suggestions": suggestions, "top_suggestions": topSuggestions, "other_suggestions": otherSuggestions, "iterations": iterationsUsed, "stopped_because": stoppedBecause}

@@ -1,6 +1,7 @@
 let ALL_SECTIONS = [];
 let SCHEDULED_IDS = new Set();
-let SUGGESTIONS = [];
+let TOP_SUGGESTIONS = [];
+let OTHER_SUGGESTIONS = [];
 
 function normalize(value) {
     return String(value ?? "").toUpperCase().replace(/AREA\s+(\d+)/g,"AREA$1").replace(/\s+/g," ").trim();
@@ -640,17 +641,39 @@ function renderSuggestions() {
     const container = document.getElementById("agent-suggestions");
     container.innerHTML = "";
 
-    if (SUGGESTIONS.length === 0) {
+    if (TOP_SUGGESTIONS.length === 0 && OTHER_SUGGESTIONS.length === 0) {
         return;
     }
 
-    const heading = document.createElement("h3");
-    heading.textContent = `Suggested Sections (${SUGGESTIONS.length})`;
-    container.appendChild(heading);
+    // Render top 5 first
+    if (TOP_SUGGESTIONS.length > 0) {
+        const topHeading = document.createElement("h3");
+        topHeading.textContent = `Top ${TOP_SUGGESTIONS.length} Suggested Sections:`;
+        container.appendChild(topHeading);
+        
+        TOP_SUGGESTIONS.forEach((section, index) => {
+            const card = createSuggestionCard(section);
 
-    for (const section of SUGGESTIONS) {
-        container.appendChild(createSuggestionCard(section));
+            const rank = document.createElement("div");
+            rank.className = "suggestion-rank";
+            rank.textContent = `#${index + 1}`;
+            card.insertBefore(rank, card.firstChild);
+
+            container.appendChild(card);
+        });
     }
+
+    // THen render the rest
+    if (OTHER_SUGGESTIONS.length > 0) {
+        const otherHeading = document.createElement("h3");
+        otherHeading.textContent = `Other Valid Sections`;
+        container.appendChild(otherHeading);
+
+        for (const section of OTHER_SUGGESTIONS) {
+            container.appendChild(createSuggestionCard(section));
+        }
+    }
+
 }
 
 function renderTrace(trace) {
@@ -710,7 +733,8 @@ async function submitAgentForm(event) {
     };
 
     // Clear the previous run and show that the agent is working on their request
-    SUGGESTIONS = [];
+    TOP_SUGGESTIONS = [];
+    OTHER_SUGGESTIONS = [];
     renderSuggestions();
     renderTrace([]);
     responseBox.hidden = true;
@@ -739,7 +763,8 @@ async function submitAgentForm(event) {
         message.textContent = data.message;
         responseBox.hidden = false;
 
-        SUGGESTIONS = data.suggestions || [];
+        TOP_SUGGESTIONS = data.top_suggestions || [];
+        OTHER_SUGGESTIONS = data.other_suggestions || [];
         renderSuggestions();
         renderTrace(data.trace);
 

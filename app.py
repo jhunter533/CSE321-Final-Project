@@ -177,7 +177,7 @@ def APIagent():
         except agent.AgentError as e:
             return jsonify(success=False, error=f"Agent error: {e}"), 502
 
-        return jsonify(success=True, message=outcome["message"], suggestions=outcome["suggestions"], trace=agent.summarizeTrace(outcome["tool_results"]), stopped_because=outcome["stopped_because"])
+        return jsonify(success=True, message=outcome["message"], suggestions=outcome["suggestions"], top_suggestions=outcome["top_suggestions"], other_suggestions=outcome["other_suggestions"], trace=agent.summarizeTrace(outcome["tool_results"]), stopped_because=outcome["stopped_because"])
     except sqlite3.Error:
         connection.rollback()
         app.logger.exception("database error from /api/agent")

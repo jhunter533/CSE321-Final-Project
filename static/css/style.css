@@ -701,6 +701,12 @@ select {
     margin-bottom: 8px;
   }
 
+  .suggestion-rank {
+    margin-bottom: 4px;
+    font-size: 0.9em;
+    font-weight: bold;
+  }
+
   .suggestion-note {
     margin-top: 4px;
     font-size: 0.9em;
