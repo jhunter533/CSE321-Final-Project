@@ -48,24 +48,34 @@ Open http://127.0.0.1:5000/agent.
 ## REST Endpoints and Agent Tools
 | Servlet/Flask Route | URL | Method | Agent Tool |
 |---|---|---|---|
+| 'index()' | '/' | GET | none |
+| 'agentPage()' | '/agent' | GET | none |
 | 'APIsearchCourses()' | '/api/tools/search_courses' | GET | 'search_courses' | 
 | 'APIcheckConflicts()' | '/api/tools/check_conflicts' | POST | 'check_conflicts' |
 | 'APIgetSchedule()' | '/api/tools/get_schedule' | GET | 'get_schedule' |
-| 'APIaddToSchedule()' | '/api/tools/add_to_schedule' | POST | 'add_to_schedule' |
+| 'APIaddToSchedule()' | '/api/tools/add_to_schedule' | POST | none |
+| 'APIremoveFromSchedule()' | '/api/tools/remove_from_schedule' | POST | none |
+| 'APIagent()' | '/api/agent' | POST | Runs the agent |
+| 'APIexportSchedule()' | '/api/schedule/export' | GET | none |
+| 'APIimportSchedule()' | '/api/schedule/import' | POST | none |
+
 
 ## Agent Implementation
-1. Student Input: The student selects a Requirement or Subject and optionally chooses a day to avoid
-2. LLM Request: Application sends the student's request as a goal to the AI agent through OpenRouter
-3. Tool Selection: The AI requests the necessary tools to complete the goal
-4. Tool Execution: The Flask backend validates the request args and executes the tools using the SQLite Database and the backend service functions
-5. Conflict Filtering: The agent results are filtered to only include valid courses that won't conflict with the student's schedule and the goal sentence by the student
-6. Display Results: The application displays the AI response on the webpage.
+1. Student Input: The student selects a Requirement/Subject and enters optional constraints such as minimum credits, earliest start, latest end, and days to avoid
+2. LLM Request: `/api/agent` validates the input and builds a goal sentence. The goal and tool definitions are then sent to the model through OpenRouter.
+3. Loop: The model requests the tools that are available to the agent. The arguments are validated and then ran against SQLite. The results are then sent back to the model. 
+4. Constraint Enforcement: Server filters search results in order to display valid sections for the student’s current schedule and constraints. If nothing fits, constraints are relaxed one at a time.
+5. Logging: Every tool call is saved in ‘AgentLog’ with its its iteration number.
+6. Display: The application shows the agent’s response and all valid sections. The Top 5 suggested sections are shown first, from 1st to 5th.
+
+Guardrails: The agent has access to read-only tools. Tool arguments are validated, and adding/removing classes can only be done by input from the student, not the agent.
 
 ## Database Scripts
 `sql/schema.sql` contains all sql code run the creates the project schema. This file will not work properly outside of python as it requires the course data to exist which is only true if in the python files.
 
 `sql/sample_session.sql` inserts sample schedule/session data for testing.
+
 `nmt_scheduler.db` is included with this project containing populated data and all tables.
 
 ## AI Assistance
-ChatGPT was used during development to ensure database design made sense and for occasional bug fixing with sql code and parsing integration. All suggestions were reviewed, modified, and tested before any inclusion in the project.
+ChatGPT was used during development to ensure database design made sense and for occasional bug fixing with sql code and parsing integration. It was also used for the Agent Loop design and the Calendar GUI design. All suggestions were reviewed, modified, and tested before any inclusion in the project.
